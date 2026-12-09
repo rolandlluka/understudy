@@ -6,6 +6,7 @@ defmodule Understudy.Application do
   @impl true
   def start(_type, _args) do
     children = [
+      Understudy.Breaker,
       {Task.Supervisor, name: Understudy.TaskSupervisor}
     ]
 

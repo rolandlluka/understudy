@@ -24,7 +24,8 @@ end
 case Understudy.run(fn -> MyApp.AI.suggest_tags(post) end,
        validate: &MyApp.Tags.known_only/1,
        fallback: fn -> {:ok, MyApp.Tags.from_keywords(post)} end,
-       timeout: 20_000
+       timeout: 20_000,
+       breaker: :tag_suggestions
      ) do
   {:ok, tags, :primary} ->
     tags
@@ -50,6 +51,7 @@ The `reason` the primary call failed with is one of:
 | Reason | Meaning |
 |---|---|
 | `:timeout` | It didn't answer before the deadline, and its task was stopped. |
+| `:circuit_open` | Its circuit breaker is open, so it wasn't called. |
 | `{:crashed, reason}` | It raised or exited. |
 | `{:invalid, reason}` | `:validate` rejected its value. |
 | `{:bad_return, value}` | It returned something other than `{:ok, value}` or `{:error, reason}`. |
@@ -62,13 +64,32 @@ The `reason` the primary call failed with is one of:
 | `:fallback` | required | A function that returns `{:ok, value}` or `{:error, reason}`. It takes no arguments, or one: the reason the primary call failed. It runs in your process with no deadline, so keep it fast and local. |
 | `:validate` | none | A function that takes the primary value and returns `{:ok, value}` to accept it, possibly changed, or `{:error, reason}` to reject it. It runs within the deadline. |
 | `:timeout` | `30_000` | The deadline for the primary call and `:validate` together, in milliseconds. |
+| `:breaker` | none | The name of a circuit breaker, or `{name, threshold: 3, cool_off: 60_000}`. See below. |
 | `:task_supervisor` | `Understudy.TaskSupervisor` | The `Task.Supervisor` the primary call runs under. |
+
+## Circuit breaker
+
+When a model is down, every call still waits for the deadline before the fallback runs. A circuit breaker stops that: after a few failures in a row, calls skip the model for a while and go straight to the fallback with the reason `:circuit_open`.
+
+```elixir
+Understudy.run(fn -> MyApp.AI.suggest_tags(post) end,
+  fallback: fn -> {:ok, MyApp.Tags.from_keywords(post)} end,
+  breaker: {:tag_suggestions, threshold: 3, cool_off: 60_000}
+)
+```
+
+- Calls with the same name share a breaker. Any term works as a name.
+- After `:threshold` failures in a row (default 3), the breaker opens for `:cool_off` milliseconds (default 60 000).
+- After the cool-off, calls go through again. One success closes the breaker, and one failure opens it again.
+- Every failure of the primary call counts: errors, timeouts, crashes and answers that `:validate` rejects.
+- There's nothing to set up. Breakers are created on first use and kept in an ETS table, so checking one doesn't wait on a process.
+
+`Understudy.Breaker.status(name)` returns `:closed`, `:open` or `:half_open`, and `Understudy.Breaker.reset(name)` closes a breaker by hand.
 
 ## What's next
 
 These are planned and not built yet:
 
-- A circuit breaker: after several failures in a row, skip the primary call for a while and go straight to the fallback.
 - Telemetry events for each run, with which one answered and why.
 - `Understudy.describe/1`: a short, readable explanation of each reason, to show in the UI.
 

@@ -11,11 +11,17 @@ defmodule Understudy do
       Understudy.run(fn -> MyApp.AI.suggest_tags(post) end,
         validate: &MyApp.Tags.known_only/1,
         fallback: fn -> {:ok, MyApp.Tags.from_keywords(post)} end,
-        timeout: 20_000
+        timeout: 20_000,
+        breaker: :tag_suggestions
       )
       #=> {:ok, tags, :primary}
       #=> {:ok, tags, {:fallback, :timeout}}
+
+  With a `:breaker`, failures in a row open a circuit breaker, and later
+  calls skip the primary function for a while. See `Understudy.Breaker`.
   """
+
+  alias Understudy.Breaker
 
   @default_timeout 30_000
 
@@ -23,6 +29,7 @@ defmodule Understudy do
   Why the primary call was not used.
 
     * `:timeout` - it did not answer before the deadline and was stopped.
+    * `:circuit_open` - its breaker is open, so it was not called.
     * `{:crashed, reason}` - it raised or exited. `reason` is the exit
       reason of its task, such as `{exception, stacktrace}`.
     * `{:invalid, reason}` - `:validate` rejected its value.
@@ -32,6 +39,7 @@ defmodule Understudy do
   """
   @type reason ::
           :timeout
+          | :circuit_open
           | {:crashed, term()}
           | {:invalid, term()}
           | {:bad_return, term()}
@@ -68,6 +76,12 @@ defmodule Understudy do
     * `:timeout` - the deadline for the primary call and `:validate`
       together, in milliseconds. Defaults to `#{@default_timeout}`.
 
+    * `:breaker` - the name of a circuit breaker, or `{name, options}`. Calls
+      that share a name share a breaker. The options are `:threshold`, the
+      failures in a row that open it (default 3), and `:cool_off`, how long
+      it stays open in milliseconds (default 60 000). Every failure of the
+      primary call counts. See `Understudy.Breaker`.
+
     * `:task_supervisor` - the `Task.Supervisor` to run the primary call
       under. Defaults to `Understudy.TaskSupervisor`.
 
@@ -90,14 +104,25 @@ defmodule Understudy do
       Keyword.validate!(opts, [
         :fallback,
         :validate,
+        :breaker,
         timeout: @default_timeout,
         task_supervisor: Understudy.TaskSupervisor
       ])
 
     fallback = fetch_fallback!(opts)
     validate = fetch_validate!(opts)
+    breaker = Breaker.config(opts[:breaker])
 
-    case call_primary(primary, validate, opts) do
+    result =
+      if Breaker.allow?(breaker) do
+        primary
+        |> call_primary(validate, opts)
+        |> tap(&Breaker.record(breaker, &1))
+      else
+        {:error, :circuit_open}
+      end
+
+    case result do
       {:ok, value} -> {:ok, value, :primary}
       {:error, reason} -> call_fallback(fallback, reason)
     end
