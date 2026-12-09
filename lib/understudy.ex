@@ -157,6 +157,46 @@ defmodule Understudy do
     end)
   end
 
+  @doc """
+  Returns a short explanation of `reason` that you can show to users.
+
+  The text is a lowercase phrase about the primary call, meant to follow your
+  own words, such as `"The assistant couldn't help this time: "`. A reason
+  of your own, from the primary call's `{:error, reason}`, gets a general
+  phrase. To explain those too, match them first and pass the rest on:
+
+      def explain({:http_status, 401}), do: "the API key was rejected"
+      def explain(reason), do: Understudy.describe(reason)
+
+  ## Examples
+
+      iex> Understudy.describe(:timeout)
+      "it took too long to answer"
+
+      iex> Understudy.describe(:circuit_open)
+      "it failed several times in a row, so it is paused for a while"
+
+      iex> Understudy.describe({:crashed, :killed})
+      "it stopped with an unexpected error"
+
+      iex> Understudy.describe({:invalid, :unknown_tag})
+      "its answer could not be used"
+
+      iex> Understudy.describe({:bad_return, %{}})
+      "its answer was not in the expected format"
+
+      iex> Understudy.describe(:rate_limited)
+      "something went wrong"
+
+  """
+  @spec describe(reason()) :: String.t()
+  def describe(:timeout), do: "it took too long to answer"
+  def describe(:circuit_open), do: "it failed several times in a row, so it is paused for a while"
+  def describe({:crashed, _reason}), do: "it stopped with an unexpected error"
+  def describe({:invalid, _reason}), do: "its answer could not be used"
+  def describe({:bad_return, _value}), do: "its answer was not in the expected format"
+  def describe(_reason), do: "something went wrong"
+
   defp attempt(primary, validate, breaker, opts) do
     if Breaker.allow?(breaker) do
       started_at = System.monotonic_time()

@@ -57,6 +57,34 @@ The `reason` the primary call failed with is one of:
 | `{:bad_return, value}` | It returned something other than `{:ok, value}` or `{:error, reason}`. |
 | any other term | The `reason` from its own `{:error, reason}`. |
 
+## Telling users why
+
+`Understudy.describe/1` turns a reason into a short phrase you can show, so users know the answer came from the fallback:
+
+```elixir
+case Understudy.run(fn -> MyApp.AI.suggest_tags(post) end,
+       fallback: fn -> {:ok, MyApp.Tags.from_keywords(post)} end
+     ) do
+  {:ok, tags, :primary} ->
+    assign(socket, tags: tags, notice: nil)
+
+  {:ok, tags, {:fallback, reason}} ->
+    assign(socket,
+      tags: tags,
+      notice: "The assistant couldn't help this time: #{Understudy.describe(reason)}."
+    )
+end
+```
+
+`Understudy.describe(:timeout)` returns `"it took too long to answer"`, and `Understudy.describe(:circuit_open)` returns `"it failed several times in a row, so it is paused for a while"`. A reason of your own gets `"something went wrong"`. To explain your own reasons too, match them first and pass the rest on:
+
+```elixir
+def explain({:http_status, 401}), do: "the API key was rejected"
+def explain(reason), do: Understudy.describe(reason)
+```
+
+The phrases are in English. For other languages, match the reasons yourself.
+
 ## Options
 
 | Option | Default | |
@@ -116,12 +144,6 @@ defmodule MyApp.AIEvents do
   end
 end
 ```
-
-## What's next
-
-These are planned and not built yet:
-
-- `Understudy.describe/1`: a short, readable explanation of each reason, to show in the UI.
 
 ## License
 
