@@ -1,0 +1,176 @@
+defmodule Understudy do
+  @moduledoc """
+  Runs a call that may fail, such as a request to an AI model, and falls back
+  to another function when it does.
+
+  The primary call runs in a supervised task with a deadline, and its result
+  can be checked before it is used. When the call times out, crashes, returns
+  an error or fails the check, the fallback runs instead. The result says
+  which of the two answered and, for the fallback, why.
+
+      Understudy.run(fn -> MyApp.AI.suggest_tags(post) end,
+        validate: &MyApp.Tags.known_only/1,
+        fallback: fn -> {:ok, MyApp.Tags.from_keywords(post)} end,
+        timeout: 20_000
+      )
+      #=> {:ok, tags, :primary}
+      #=> {:ok, tags, {:fallback, :timeout}}
+  """
+
+  @default_timeout 30_000
+
+  @typedoc """
+  Why the primary call was not used.
+
+    * `:timeout` - it did not answer before the deadline and was stopped.
+    * `{:crashed, reason}` - it raised or exited. `reason` is the exit
+      reason of its task, such as `{exception, stacktrace}`.
+    * `{:invalid, reason}` - `:validate` rejected its value.
+    * `{:bad_return, value}` - it returned something other than
+      `{:ok, value}` or `{:error, reason}`.
+    * any other term - the `reason` from its own `{:error, reason}`.
+  """
+  @type reason ::
+          :timeout
+          | {:crashed, term()}
+          | {:invalid, term()}
+          | {:bad_return, term()}
+          | term()
+
+  @type result ::
+          {:ok, term(), :primary}
+          | {:ok, term(), {:fallback, reason()}}
+          | {:error, %{primary: reason(), fallback: term()}}
+
+  @doc """
+  Runs `primary` and falls back to the `:fallback` function if it fails.
+
+  `primary` is a function of no arguments that returns `{:ok, value}` or
+  `{:error, reason}`. It runs in a task under `Understudy.TaskSupervisor`,
+  so a crash or a timeout never takes the caller down.
+
+  Returns `{:ok, value, :primary}` when the primary call succeeds, and
+  `{:ok, value, {:fallback, reason}}` when the fallback answered instead. If
+  the fallback returns `{:error, reason}` too, returns
+  `{:error, %{primary: primary_reason, fallback: fallback_reason}}`.
+
+  ## Options
+
+    * `:fallback` (required) - a function that returns `{:ok, value}` or
+      `{:error, reason}`. It takes no arguments, or one: the `t:reason/0`
+      the primary call failed with. It runs in the calling process with no
+      deadline, so keep it fast and local, such as rules or a cache lookup.
+
+    * `:validate` - a function that takes the primary value and returns
+      `{:ok, value}` to accept it, possibly changed, or `{:error, reason}` to
+      reject it. It runs inside the task, within the same deadline.
+
+    * `:timeout` - the deadline for the primary call and `:validate`
+      together, in milliseconds. Defaults to `#{@default_timeout}`.
+
+    * `:task_supervisor` - the `Task.Supervisor` to run the primary call
+      under. Defaults to `Understudy.TaskSupervisor`.
+
+  ## Examples
+
+      iex> Understudy.run(fn -> {:ok, "from the model"} end,
+      ...>   fallback: fn -> {:ok, "from the rules"} end
+      ...> )
+      {:ok, "from the model", :primary}
+
+      iex> Understudy.run(fn -> {:error, :rate_limited} end,
+      ...>   fallback: fn -> {:ok, "from the rules"} end
+      ...> )
+      {:ok, "from the rules", {:fallback, :rate_limited}}
+
+  """
+  @spec run((-> {:ok, term()} | {:error, term()}), keyword()) :: result()
+  def run(primary, opts) when is_function(primary, 0) and is_list(opts) do
+    opts =
+      Keyword.validate!(opts, [
+        :fallback,
+        :validate,
+        timeout: @default_timeout,
+        task_supervisor: Understudy.TaskSupervisor
+      ])
+
+    fallback = fetch_fallback!(opts)
+    validate = fetch_validate!(opts)
+
+    case call_primary(primary, validate, opts) do
+      {:ok, value} -> {:ok, value, :primary}
+      {:error, reason} -> call_fallback(fallback, reason)
+    end
+  end
+
+  defp call_primary(primary, validate, opts) do
+    task =
+      Task.Supervisor.async_nolink(opts[:task_supervisor], fn ->
+        primary.() |> check(validate)
+      end)
+
+    case Task.yield(task, opts[:timeout]) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      {:exit, reason} -> {:error, {:crashed, reason}}
+      nil -> {:error, :timeout}
+    end
+  end
+
+  defp check({:ok, value}, nil), do: {:ok, value}
+
+  defp check({:ok, value}, validate) do
+    case validate.(value) do
+      {:ok, value} -> {:ok, value}
+      {:error, reason} -> {:error, {:invalid, reason}}
+    end
+  end
+
+  defp check({:error, reason}, _validate), do: {:error, reason}
+  defp check(other, _validate), do: {:error, {:bad_return, other}}
+
+  defp call_fallback(fallback, reason) do
+    case apply_fallback(fallback, reason) do
+      {:ok, value} ->
+        {:ok, value, {:fallback, reason}}
+
+      {:error, fallback_reason} ->
+        {:error, %{primary: reason, fallback: fallback_reason}}
+
+      other ->
+        raise ArgumentError,
+              "expected the :fallback function to return {:ok, value} or {:error, reason}, " <>
+                "got: #{inspect(other)}"
+    end
+  end
+
+  defp apply_fallback(fallback, _reason) when is_function(fallback, 0), do: fallback.()
+  defp apply_fallback(fallback, reason), do: fallback.(reason)
+
+  defp fetch_fallback!(opts) do
+    case opts[:fallback] do
+      fun when is_function(fun, 0) or is_function(fun, 1) ->
+        fun
+
+      nil ->
+        raise ArgumentError, "the :fallback option is required"
+
+      other ->
+        raise ArgumentError,
+              "expected :fallback to be a function of 0 or 1 arguments, got: #{inspect(other)}"
+    end
+  end
+
+  defp fetch_validate!(opts) do
+    case opts[:validate] do
+      nil ->
+        nil
+
+      fun when is_function(fun, 1) ->
+        fun
+
+      other ->
+        raise ArgumentError,
+              "expected :validate to be a function of 1 argument, got: #{inspect(other)}"
+    end
+  end
+end
