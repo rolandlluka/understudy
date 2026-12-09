@@ -1,6 +1,10 @@
 # Understudy
 
+[![CI](https://github.com/rolandlluka/understudy/actions/workflows/ci.yml/badge.svg)](https://github.com/rolandlluka/understudy/actions/workflows/ci.yml)
+
 Runs an AI call, or any call that may fail, with a deadline and a fallback.
+
+[Documentation](https://hexdocs.pm/understudy) · [Changelog](CHANGELOG.md)
 
 When an AI model is slow, down or rate limited, or answers with something you can't use, your feature should still work. Understudy runs the call in a supervised task with a deadline, lets you check the answer, and falls back to a function you trust, such as rules or a cache. The result says which one answered and why, so you can tell the user.
 
@@ -8,7 +12,7 @@ Understudy doesn't call any AI provider itself. Pass it any function: `req_llm`,
 
 ## Installation
 
-Understudy isn't on Hex yet. Once it is, add it to your dependencies in `mix.exs`:
+Add `understudy` to your dependencies in `mix.exs`:
 
 ```elixir
 def deps do

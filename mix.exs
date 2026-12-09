@@ -14,7 +14,9 @@ defmodule Understudy.MixProject do
       aliases: aliases(),
       description: "Runs an AI call, or any call that may fail, with a deadline and a fallback.",
       package: package(),
-      source_url: @source_url
+      name: "Understudy",
+      source_url: @source_url,
+      docs: docs()
     ]
   end
 
@@ -31,7 +33,8 @@ defmodule Understudy.MixProject do
 
   defp deps do
     [
-      {:telemetry, "~> 1.2"}
+      {:telemetry, "~> 1.2"},
+      {:ex_doc, "~> 0.40", only: :dev, runtime: false}
     ]
   end
 
@@ -42,7 +45,18 @@ defmodule Understudy.MixProject do
   defp package do
     [
       licenses: ["MIT"],
-      links: %{"GitHub" => @source_url}
+      links: %{
+        "GitHub" => @source_url,
+        "Changelog" => "https://hexdocs.pm/understudy/changelog.html"
+      }
+    ]
+  end
+
+  defp docs do
+    [
+      main: "readme",
+      source_ref: "v#{@version}",
+      extras: ["README.md", "CHANGELOG.md", "LICENSE"]
     ]
   end
 end
