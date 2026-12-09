@@ -19,6 +19,31 @@ defmodule Understudy do
 
   With a `:breaker`, failures in a row open a circuit breaker, and later
   calls skip the primary function for a while. See `Understudy.Breaker`.
+
+  ## Telemetry
+
+  `run/2` wraps each call in a `:telemetry.span/3` with the prefix
+  `[:understudy, :run]`, so it emits these events:
+
+    * `[:understudy, :run, :start]` - when the call starts.
+      Measurements: `:system_time`, `:monotonic_time`.
+      Metadata: `:breaker`, the breaker's name or `nil`, plus
+      `:telemetry_metadata`.
+
+    * `[:understudy, :run, :stop]` - when the call returns.
+      Measurements: `:duration` for the whole call, and `:primary_duration`
+      for the primary call and `:validate`, which is missing when an open
+      breaker skipped the primary call. Both are in native time units.
+      Metadata: the start metadata, plus `:source` (`:primary`, `:fallback`
+      or `:none` when both failed), `:reason`, the `t:reason/0` the primary
+      call failed with or `nil`, and `:fallback_reason`, the fallback's error
+      reason or `nil`.
+
+    * `[:understudy, :run, :exception]` - when the call raises, such as when
+      the fallback raises. Measurements: `:duration`. Metadata: the start
+      metadata, plus `:kind`, `:reason` and `:stacktrace`.
+
+  The values the calls return are never added to the metadata.
   """
 
   alias Understudy.Breaker
@@ -85,6 +110,10 @@ defmodule Understudy do
     * `:task_supervisor` - the `Task.Supervisor` to run the primary call
       under. Defaults to `Understudy.TaskSupervisor`.
 
+    * `:telemetry_metadata` - a map added to the metadata of every telemetry
+      event for this call, such as `%{feature: :tag_suggestions}`. See
+      "Telemetry" in the module docs.
+
   ## Examples
 
       iex> Understudy.run(fn -> {:ok, "from the model"} end,
@@ -106,27 +135,47 @@ defmodule Understudy do
         :validate,
         :breaker,
         timeout: @default_timeout,
-        task_supervisor: Understudy.TaskSupervisor
+        task_supervisor: Understudy.TaskSupervisor,
+        telemetry_metadata: %{}
       ])
 
     fallback = fetch_fallback!(opts)
     validate = fetch_validate!(opts)
     breaker = Breaker.config(opts[:breaker])
+    metadata = opts |> fetch_telemetry_metadata!() |> Map.put(:breaker, breaker && breaker.name)
 
-    result =
-      if Breaker.allow?(breaker) do
-        primary
-        |> call_primary(validate, opts)
-        |> tap(&Breaker.record(breaker, &1))
-      else
-        {:error, :circuit_open}
-      end
+    :telemetry.span([:understudy, :run], metadata, fn ->
+      {primary_result, measurements} = attempt(primary, validate, breaker, opts)
 
-    case result do
-      {:ok, value} -> {:ok, value, :primary}
-      {:error, reason} -> call_fallback(fallback, reason)
+      result =
+        case primary_result do
+          {:ok, value} -> {:ok, value, :primary}
+          {:error, reason} -> call_fallback(fallback, reason)
+        end
+
+      {result, measurements, Map.merge(metadata, stop_metadata(result))}
+    end)
+  end
+
+  defp attempt(primary, validate, breaker, opts) do
+    if Breaker.allow?(breaker) do
+      started_at = System.monotonic_time()
+      result = call_primary(primary, validate, opts)
+      Breaker.record(breaker, result)
+      {result, %{primary_duration: System.monotonic_time() - started_at}}
+    else
+      {{:error, :circuit_open}, %{}}
     end
   end
+
+  defp stop_metadata({:ok, _value, :primary}),
+    do: %{source: :primary, reason: nil, fallback_reason: nil}
+
+  defp stop_metadata({:ok, _value, {:fallback, reason}}),
+    do: %{source: :fallback, reason: reason, fallback_reason: nil}
+
+  defp stop_metadata({:error, %{primary: reason, fallback: fallback_reason}}),
+    do: %{source: :none, reason: reason, fallback_reason: fallback_reason}
 
   defp call_primary(primary, validate, opts) do
     task =
@@ -196,6 +245,17 @@ defmodule Understudy do
       other ->
         raise ArgumentError,
               "expected :validate to be a function of 1 argument, got: #{inspect(other)}"
+    end
+  end
+
+  defp fetch_telemetry_metadata!(opts) do
+    case opts[:telemetry_metadata] do
+      %{} = metadata ->
+        metadata
+
+      other ->
+        raise ArgumentError,
+              "expected :telemetry_metadata to be a map, got: #{inspect(other)}"
     end
   end
 end

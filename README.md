@@ -4,7 +4,7 @@ Runs an AI call, or any call that may fail, with a deadline and a fallback.
 
 When an AI model is slow, down or rate limited, or answers with something you can't use, your feature should still work. Understudy runs the call in a supervised task with a deadline, lets you check the answer, and falls back to a function you trust, such as rules or a cache. The result says which one answered and why, so you can tell the user.
 
-Understudy doesn't call any AI provider itself. Pass it any function: `req_llm`, `anthropix` or your own Req code.
+Understudy doesn't call any AI provider itself. Pass it any function: `req_llm`, `anthropix` or your own Req code. Its only dependency is `:telemetry`.
 
 ## Installation
 
@@ -66,6 +66,7 @@ The `reason` the primary call failed with is one of:
 | `:timeout` | `30_000` | The deadline for the primary call and `:validate` together, in milliseconds. |
 | `:breaker` | none | The name of a circuit breaker, or `{name, threshold: 3, cool_off: 60_000}`. See below. |
 | `:task_supervisor` | `Understudy.TaskSupervisor` | The `Task.Supervisor` the primary call runs under. |
+| `:telemetry_metadata` | `%{}` | A map added to every telemetry event for this call, such as `%{feature: :tag_suggestions}`. |
 
 ## Circuit breaker
 
@@ -86,11 +87,40 @@ Understudy.run(fn -> MyApp.AI.suggest_tags(post) end,
 
 `Understudy.Breaker.status(name)` returns `:closed`, `:open` or `:half_open`, and `Understudy.Breaker.reset(name)` closes a breaker by hand.
 
+## Telemetry
+
+Each call to `Understudy.run/2` is a `:telemetry` span, so it emits these events:
+
+| Event | Measurements | Metadata |
+|---|---|---|
+| `[:understudy, :run, :start]` | `:system_time`, `:monotonic_time` | `:breaker` and your `:telemetry_metadata` |
+| `[:understudy, :run, :stop]` | `:duration`, and `:primary_duration` unless an open breaker skipped the primary call | the start metadata, plus `:source` (`:primary`, `:fallback` or `:none`), `:reason` and `:fallback_reason` |
+| `[:understudy, :run, :exception]` | `:duration` | the start metadata, plus `:kind`, `:reason` and `:stacktrace` |
+
+Durations are in native time units. The values your calls return are never added to the metadata.
+
+For example, to log each time the fallback answered and why:
+
+```elixir
+defmodule MyApp.AIEvents do
+  require Logger
+
+  def attach do
+    :telemetry.attach("my-app-fallbacks", [:understudy, :run, :stop], &__MODULE__.handle_event/4, nil)
+  end
+
+  def handle_event(_event, _measurements, %{source: :primary}, _config), do: :ok
+
+  def handle_event(_event, _measurements, metadata, _config) do
+    Logger.info("#{inspect(metadata[:feature])} used the fallback: #{inspect(metadata.reason)}")
+  end
+end
+```
+
 ## What's next
 
 These are planned and not built yet:
 
-- Telemetry events for each run, with which one answered and why.
 - `Understudy.describe/1`: a short, readable explanation of each reason, to show in the UI.
 
 ## License
