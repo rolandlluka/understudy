@@ -7,6 +7,17 @@ defmodule Understudy.Breaker do
   `:circuit_open`. After `:cool_off` milliseconds calls go through again: one
   success closes the breaker, and one failure opens it again.
 
+  Some failures say nothing about whether the service is up, such as a
+  missing API key, which no retry can fix. Pass `:ignore`, a function that
+  returns `true` for those reasons, and the breaker neither counts them nor
+  clears the count. The fallback still gets the real reason, so you can show
+  it, instead of `:circuit_open`:
+
+      Understudy.run(fn -> MyApp.AI.suggest_tags(post) end,
+        fallback: fn -> {:ok, MyApp.Tags.from_keywords(post)} end,
+        breaker: {:tag_suggestions, ignore: &(&1 == :missing_api_key)}
+      )
+
   Breakers need no setup. Name one in the `:breaker` option of
   `Understudy.run/2` and it is created on first use. The state lives in an
   ETS table, so checking a breaker does not wait on a process.
@@ -15,7 +26,7 @@ defmodule Understudy.Breaker do
   use GenServer
 
   @table __MODULE__
-  @defaults [threshold: 3, cool_off: 60_000]
+  @defaults [threshold: 3, cool_off: 60_000, ignore: nil]
 
   @typedoc "Any term that names a breaker, such as an atom."
   @type name :: term()
@@ -27,7 +38,12 @@ defmodule Understudy.Breaker do
   @type status :: :closed | :open | :half_open
 
   @typedoc false
-  @type config :: %{name: name(), threshold: pos_integer(), cool_off: non_neg_integer()}
+  @type config :: %{
+          name: name(),
+          threshold: pos_integer(),
+          cool_off: non_neg_integer(),
+          ignore: (term() -> as_boolean(term())) | nil
+        }
 
   @doc false
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -65,7 +81,9 @@ defmodule Understudy.Breaker do
     %{
       name: name,
       threshold: fetch!(opts, :threshold, &(is_integer(&1) and &1 > 0), "a positive integer"),
-      cool_off: fetch!(opts, :cool_off, &(is_integer(&1) and &1 >= 0), "a non-negative integer")
+      cool_off: fetch!(opts, :cool_off, &(is_integer(&1) and &1 >= 0), "a non-negative integer"),
+      ignore:
+        fetch!(opts, :ignore, &(is_nil(&1) or is_function(&1, 1)), "a function of 1 argument")
     }
   end
 
@@ -81,14 +99,12 @@ defmodule Understudy.Breaker do
   def record(nil, _result), do: :ok
   def record(%{name: name}, {:ok, _value}), do: reset(name)
 
-  def record(%{name: name, threshold: threshold, cool_off: cool_off}, {:error, _reason}) do
-    failures = :ets.update_counter(@table, name, {2, 1}, {name, 0, nil})
-
-    if failures >= threshold do
-      :ets.update_element(@table, name, {3, now() + cool_off})
+  def record(%{ignore: ignore} = config, {:error, reason}) do
+    if ignore && ignore.(reason) do
+      :ok
+    else
+      add_failure(config)
     end
-
-    :ok
   end
 
   @impl true
@@ -102,6 +118,16 @@ defmodule Understudy.Breaker do
     ])
 
     {:ok, nil}
+  end
+
+  defp add_failure(%{name: name, threshold: threshold, cool_off: cool_off}) do
+    failures = :ets.update_counter(@table, name, {2, 1}, {name, 0, nil})
+
+    if failures >= threshold do
+      :ets.update_element(@table, name, {3, now() + cool_off})
+    end
+
+    :ok
   end
 
   defp fetch!(opts, key, valid?, expected) do

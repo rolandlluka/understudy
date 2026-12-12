@@ -96,7 +96,7 @@ The phrases are in English. For other languages, match the reasons yourself.
 | `:fallback` | required | A function that returns `{:ok, value}` or `{:error, reason}`. It takes no arguments, or one: the reason the primary call failed. It runs in your process with no deadline, so keep it fast and local. |
 | `:validate` | none | A function that takes the primary value and returns `{:ok, value}` to accept it, possibly changed, or `{:error, reason}` to reject it. It runs within the deadline. |
 | `:timeout` | `30_000` | The deadline for the primary call and `:validate` together, in milliseconds. |
-| `:breaker` | none | The name of a circuit breaker, or `{name, threshold: 3, cool_off: 60_000}`. See below. |
+| `:breaker` | none | The name of a circuit breaker, or `{name, options}` with `:threshold`, `:cool_off` and `:ignore`. See below. |
 | `:task_supervisor` | `Understudy.TaskSupervisor` | The `Task.Supervisor` the primary call runs under. |
 | `:telemetry_metadata` | `%{}` | A map added to every telemetry event for this call, such as `%{feature: :tag_suggestions}`. |
 
@@ -114,10 +114,23 @@ Understudy.run(fn -> MyApp.AI.suggest_tags(post) end,
 - Calls with the same name share a breaker. Any term works as a name.
 - After `:threshold` failures in a row (default 3), the breaker opens for `:cool_off` milliseconds (default 60 000).
 - After the cool-off, calls go through again. One success closes the breaker, and one failure opens it again.
-- Every failure of the primary call counts: errors, timeouts, crashes and answers that `:validate` rejects.
+- Every failure of the primary call counts: errors, timeouts, crashes and answers that `:validate` rejects. To leave some out, see below.
 - There's nothing to set up. Breakers are created on first use and kept in an ETS table, so checking one doesn't wait on a process.
 
 `Understudy.Breaker.status(name)` returns `:closed`, `:open` or `:half_open`, and `Understudy.Breaker.reset(name)` closes a breaker by hand.
+
+### Failures that shouldn't count
+
+Some failures say nothing about whether the model is up, such as a missing API key, which no retry can fix. If they open the breaker, your users see "it failed several times in a row" instead of the real reason. Pass `:ignore`, a function that returns `true` for those reasons:
+
+```elixir
+Understudy.run(fn -> MyApp.AI.suggest_tags(post) end,
+  fallback: fn -> {:ok, MyApp.Tags.from_keywords(post)} end,
+  breaker: {:tag_suggestions, ignore: &(&1 == :missing_api_key)}
+)
+```
+
+The breaker neither counts an ignored failure nor clears its count, and the fallback still gets the real reason. The function gets the same reason as the fallback, so it can match wrapped reasons too, such as `&match?({:http_status, 401}, &1)`.
 
 ## Telemetry
 

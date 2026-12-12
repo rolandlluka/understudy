@@ -116,6 +116,60 @@ defmodule Understudy.BreakerTest do
     end
   end
 
+  describe "the :ignore option" do
+    defp fail_with(reason, breaker) do
+      Understudy.run(fn -> {:error, reason} end,
+        fallback: fn reason -> {:ok, {:rules, reason}} end,
+        breaker: breaker
+      )
+    end
+
+    test "keeps the breaker closed on ignored failures, and passes on the real reason" do
+      name = make_ref()
+      breaker = {name, threshold: 1, ignore: &(&1 == :missing_api_key)}
+
+      assert fail_with(:missing_api_key, breaker) ==
+               {:ok, {:rules, :missing_api_key}, {:fallback, :missing_api_key}}
+
+      assert fail_with(:missing_api_key, breaker) ==
+               {:ok, {:rules, :missing_api_key}, {:fallback, :missing_api_key}}
+
+      assert Breaker.status(name) == :closed
+    end
+
+    test "still counts the other failures" do
+      name = make_ref()
+
+      fail_with(:down, {name, threshold: 1, ignore: &(&1 == :missing_api_key)})
+
+      assert Breaker.status(name) == :open
+    end
+
+    test "neither counts an ignored failure nor clears the count" do
+      name = make_ref()
+      breaker = {name, threshold: 2, ignore: &(&1 == :missing_api_key)}
+
+      fail_with(:down, breaker)
+      fail_with(:missing_api_key, breaker)
+      assert Breaker.status(name) == :closed
+
+      fail_with(:down, breaker)
+      assert Breaker.status(name) == :open
+    end
+
+    test "gets the same reason as the fallback" do
+      name = make_ref()
+
+      Understudy.run(fn -> {:ok, :made_up} end,
+        validate: fn _value -> {:error, :unknown_tag} end,
+        fallback: fn -> {:ok, :rules} end,
+        breaker: {name, threshold: 1, ignore: &match?({:invalid, _reason}, &1)}
+      )
+
+      assert Breaker.status(name) == :closed
+    end
+  end
+
   describe "reset/1" do
     test "closes an open breaker" do
       name = make_ref()
@@ -137,6 +191,12 @@ defmodule Understudy.BreakerTest do
     test "reject a :cool_off that is not a non-negative integer" do
       assert_raise ArgumentError, ~r/:cool_off to be a non-negative integer/, fn ->
         succeed({make_ref(), cool_off: -1})
+      end
+    end
+
+    test "reject an :ignore that is not a function of 1 argument" do
+      assert_raise ArgumentError, ~r/:ignore to be a function of 1 argument/, fn ->
+        succeed({make_ref(), ignore: [:missing_api_key]})
       end
     end
 

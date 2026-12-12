@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The new breaker option `:ignore` takes a function that returns `true` for failure reasons the breaker should not count, such as a missing API key that no retry can fix. The breaker neither counts those failures nor clears its count, and the fallback still gets the real reason instead of `:circuit_open`.
+
 ## 0.1.0 (2026-12-09)
 
 The first release.

@@ -103,9 +103,10 @@ defmodule Understudy do
 
     * `:breaker` - the name of a circuit breaker, or `{name, options}`. Calls
       that share a name share a breaker. The options are `:threshold`, the
-      failures in a row that open it (default 3), and `:cool_off`, how long
-      it stays open in milliseconds (default 60 000). Every failure of the
-      primary call counts. See `Understudy.Breaker`.
+      failures in a row that open it (default 3), `:cool_off`, how long it
+      stays open in milliseconds (default 60 000), and `:ignore`, a function
+      that returns `true` for the `t:reason/0`s that should not count. Every
+      other failure of the primary call counts. See `Understudy.Breaker`.
 
     * `:task_supervisor` - the `Task.Supervisor` to run the primary call
       under. Defaults to `Understudy.TaskSupervisor`.
